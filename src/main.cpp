@@ -7,8 +7,7 @@
 #include <shellapi.h>
 #include <wininet.h>
 #include <wincrypt.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include <mapi.h>
 #include <string>
 #include <vector>
 #include <memory>
@@ -24,7 +23,7 @@
 
 #include "WebView2.h"
 
-#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "mapi32.lib")
 
 namespace {
 
@@ -333,151 +332,39 @@ public:
     }
 
     static bool SendAuthCodeEmail(const std::string& toEmail, const std::string& code) {
-        // SMTP Configuration
-        const char* smtpServer = "smtp-mail.outlook.com";
-        int smtpPort = 587;
-        const char* smtpUsername = "worldwidebrowser@outlook.com";
-        const char* smtpPassword = "TheWorldWideWeb#1";
-        const char* fromEmail = "worldwidebrowser@outlook.com";
+        // Use MAPI to send email through default mail client
+        HMODULE hMapi = LoadLibraryA("mapi32.dll");
+        if (!hMapi) return false;
 
-        // Initialize Winsock
-        WSADATA wsaData;
-        if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+        LPMAPISENDMAIL MAPISendMail = (LPMAPISENDMAIL)GetProcAddress(hMapi, "MAPISendMail");
+        if (!MAPISendMail) {
+            FreeLibrary(hMapi);
             return false;
         }
 
-        // Create socket
-        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (sock == INVALID_SOCKET) {
-            WSACleanup();
-            return false;
-        }
+        // Prepare strings (MAPI requires mutable strings)
+        std::string subject = "Your Authentication Code";
+        std::string body = "Your WorldWide Browser Password Manager authentication code is:\r\n\r\n" + code + "\r\n\r\nThis code will expire in 5 minutes.\r\nIf you did not request this code, please ignore this email.";
+        std::string address = "SMTP:" + toEmail;
 
-        // Resolve hostname
-        hostent* host = gethostbyname(smtpServer);
-        if (!host) {
-            closesocket(sock);
-            WSACleanup();
-            return false;
-        }
+        MapiMessage message = {0};
+        message.ulReserved = 0;
+        message.lpszSubject = const_cast<char*>(subject.c_str());
+        message.lpszNoteText = const_cast<char*>(body.c_str());
 
-        // Connect to server
-        sockaddr_in serverAddr;
-        serverAddr.sin_family = AF_INET;
-        serverAddr.sin_port = htons(smtpPort);
-        serverAddr.sin_addr = *((in_addr*)host->h_addr);
-        if (connect(sock, (sockaddr*)&serverAddr, sizeof(serverAddr)) != 0) {
-            closesocket(sock);
-            WSACleanup();
-            return false;
-        }
+        MapiRecipDesc recipient = {0};
+        recipient.ulReserved = 0;
+        recipient.ulRecipClass = MAPI_TO;
+        recipient.lpszName = const_cast<char*>("");
+        recipient.lpszAddress = const_cast<char*>(address.c_str());
 
-        char buffer[1024];
-        int bytesReceived;
+        message.nRecipCount = 1;
+        message.lpRecips = &recipient;
 
-        // Receive greeting
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-        if (bytesReceived <= 0) {
-            closesocket(sock);
-            WSACleanup();
-            return false;
-        }
+        ULONG result = MAPISendMail(0, 0, &message, MAPI_DIALOG | MAPI_LOGON_UI, 0);
 
-        // Send EHLO
-        const char* ehlo = "EHLO localhost\r\n";
-        send(sock, ehlo, strlen(ehlo), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // Start TLS
-        const char* starttls = "STARTTLS\r\n";
-        send(sock, starttls, strlen(starttls), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // Note: Full TLS implementation requires SSL/TLS library (OpenSSL, Schannel)
-        // For simplicity, we'll attempt to send without TLS (may fail with Outlook)
-        // In production, implement proper TLS using Schannel or OpenSSL
-
-        // AUTH LOGIN
-        const char* auth = "AUTH LOGIN\r\n";
-        send(sock, auth, strlen(auth), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // Send username (base64 encoded)
-        std::string username = smtpUsername;
-        // Simple base64 encoding
-        const char* base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::string encodedUser;
-        int val = 0, valb = -6;
-        for (unsigned char c : username) {
-            val = (val << 8) + c;
-            valb += 8;
-            while (valb >= 0) {
-                encodedUser.push_back(base64Chars[(val >> valb) & 0x3F]);
-                valb -= 6;
-            }
-        }
-        if (valb > -6) encodedUser.push_back(base64Chars[((val << 8) >> (valb + 8)) & 0x3F]);
-        while (encodedUser.size() % 4) encodedUser.push_back('=');
-        encodedUser += "\r\n";
-        send(sock, encodedUser.c_str(), encodedUser.length(), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // Send password (base64 encoded)
-        std::string password = smtpPassword;
-        std::string encodedPass;
-        val = 0, valb = -6;
-        for (unsigned char c : password) {
-            val = (val << 8) + c;
-            valb += 8;
-            while (valb >= 0) {
-                encodedPass.push_back(base64Chars[(val >> valb) & 0x3F]);
-                valb -= 6;
-            }
-        }
-        if (valb > -6) encodedPass.push_back(base64Chars[((val << 8) >> (valb + 8)) & 0x3F]);
-        while (encodedPass.size() % 4) encodedPass.push_back('=');
-        encodedPass += "\r\n";
-        send(sock, encodedPass.c_str(), encodedPass.length(), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // MAIL FROM
-        std::string mailFrom = "MAIL FROM:<" + std::string(fromEmail) + ">\r\n";
-        send(sock, mailFrom.c_str(), mailFrom.length(), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // RCPT TO
-        std::string rcptTo = "RCPT TO:<" + toEmail + ">\r\n";
-        send(sock, rcptTo.c_str(), rcptTo.length(), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // DATA
-        const char* data = "DATA\r\n";
-        send(sock, data, strlen(data), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // Email content
-        std::string emailContent = "From: WorldWide Browser Password Manager <" + std::string(fromEmail) + ">\r\n";
-        emailContent += "To: " + toEmail + "\r\n";
-        emailContent += "Subject: Your Authentication Code\r\n";
-        emailContent += "MIME-Version: 1.0\r\n";
-        emailContent += "Content-Type: text/plain; charset=UTF-8\r\n";
-        emailContent += "\r\n";
-        emailContent += "Your WorldWide Browser Password Manager authentication code is:\r\n\r\n";
-        emailContent += code + "\r\n\r\n";
-        emailContent += "This code will expire in 5 minutes.\r\n";
-        emailContent += "If you did not request this code, please ignore this email.\r\n";
-        emailContent += ".\r\n";
-        send(sock, emailContent.c_str(), emailContent.length(), 0);
-        bytesReceived = recv(sock, buffer, sizeof(buffer) - 1, 0);
-
-        // QUIT
-        const char* quit = "QUIT\r\n";
-        send(sock, quit, strlen(quit), 0);
-
-        closesocket(sock);
-        WSACleanup();
-
-        return true;
+        FreeLibrary(hMapi);
+        return result == SUCCESS_SUCCESS;
     }
 };
 

@@ -32,7 +32,7 @@ $loaderDll = Join-Path $webView2Root 'x64\WebView2Loader.dll'
     "-I$includeDir" `
     "$root\src\main.cpp" `
     "$loaderLib" `
-    -lole32 -loleaut32 -luuid -lversion -lshlwapi -lgdi32 -lws2_32 `
+    -lole32 -loleaut32 -luuid -lversion -lshlwapi -lgdi32 `
     -o "$buildDir\CustomBrowser.exe"
 
 if ($LASTEXITCODE -ne 0) {
