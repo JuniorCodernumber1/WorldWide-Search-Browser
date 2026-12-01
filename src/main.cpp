@@ -332,39 +332,32 @@ public:
     }
 
     static bool SendAuthCodeEmail(const std::string& toEmail, const std::string& code) {
-        // Use MAPI to send email through default mail client
-        HMODULE hMapi = LoadLibraryA("mapi32.dll");
-        if (!hMapi) return false;
+        // Use mailto: to open default email client (more reliable than MAPI)
+        std::string subject = "Your Authentication Code";
+        std::string body = "Your WorldWide Browser Password Manager authentication code is: " + code + ". This code will expire in 5 minutes.";
 
-        LPMAPISENDMAIL MAPISendMail = (LPMAPISENDMAIL)GetProcAddress(hMapi, "MAPISendMail");
-        if (!MAPISendMail) {
-            FreeLibrary(hMapi);
-            return false;
+        // URL encode the body
+        std::string encodedBody;
+        for (char c : body) {
+            if (c == ' ') encodedBody += "%20";
+            else if (c == '\r' || c == '\n') encodedBody += "%0D%0A";
+            else if (isalnum(c) || c == '.' || c == '-' || c == '_') encodedBody += c;
+            else {
+                char buf[4];
+                sprintf_s(buf, "%%%02X", (unsigned char)c);
+                encodedBody += buf;
+            }
         }
 
-        // Prepare strings (MAPI requires mutable strings)
-        std::string subject = "Your Authentication Code";
-        std::string body = "Your WorldWide Browser Password Manager authentication code is:\r\n\r\n" + code + "\r\n\r\nThis code will expire in 5 minutes.\r\nIf you did not request this code, please ignore this email.";
-        std::string address = "SMTP:" + toEmail;
+        std::string mailtoUrl = "mailto:" + toEmail + "?subject=" + subject + "&body=" + encodedBody;
 
-        MapiMessage message = {0};
-        message.ulReserved = 0;
-        message.lpszSubject = const_cast<char*>(subject.c_str());
-        message.lpszNoteText = const_cast<char*>(body.c_str());
+        // Convert to wide string for ShellExecute
+        int size_needed = MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, NULL, 0);
+        std::wstring wMailtoUrl(size_needed, 0);
+        MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, &wMailtoUrl[0], size_needed);
 
-        MapiRecipDesc recipient = {0};
-        recipient.ulReserved = 0;
-        recipient.ulRecipClass = MAPI_TO;
-        recipient.lpszName = const_cast<char*>("");
-        recipient.lpszAddress = const_cast<char*>(address.c_str());
-
-        message.nRecipCount = 1;
-        message.lpRecips = &recipient;
-
-        ULONG result = MAPISendMail(0, 0, &message, MAPI_DIALOG | MAPI_LOGON_UI, 0);
-
-        FreeLibrary(hMapi);
-        return result == SUCCESS_SUCCESS;
+        HINSTANCE result = ShellExecuteW(NULL, L"open", wMailtoUrl.c_str(), NULL, NULL, SW_SHOW);
+        return reinterpret_cast<intptr_t>(result) > 32;
     }
 };
 
