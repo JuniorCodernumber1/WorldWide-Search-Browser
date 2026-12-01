@@ -111,6 +111,7 @@ constexpr int ID_SETTINGS_PASSWORD_REGISTER = 3005;
 constexpr int ID_SETTINGS_PASSWORD_LOGIN = 3006;
 constexpr int ID_SETTINGS_PASSWORD_VIEW = 3007;
 constexpr int ID_SETTINGS_PASSWORD_LOGOUT = 3008;
+constexpr int ID_SETTINGS_TEST_EMAIL = 3009;
 constexpr int kTimezoneMenuBase = 4000;
 
 enum class SearchEngine {
@@ -1442,6 +1443,17 @@ private:
         }
     }
 
+    void SendTestEmail() {
+        std::string code = PasswordManager::GenerateAuthCode();
+        bool success = PasswordManager::SendAuthCodeEmail("trainut70@gmail.com", code);
+        if (success) {
+            std::string msg = "Test email sent to trainut70@gmail.com\n\nCode: " + code + "\n\nNote: Email may not be delivered due to TLS requirement.";
+            MessageBoxA(hwnd_, msg.c_str(), "Test Email", MB_OK);
+        } else {
+            MessageBoxW(hwnd_, L"Failed to send test email.", L"Error", MB_ICONERROR | MB_OK);
+        }
+    }
+
     void ShowLoginDialog() {
         char email[256] = "";
         char password[256] = "";
@@ -1503,6 +1515,8 @@ private:
         }
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, ID_SETTINGS_TEST_EMAIL, L"Test Email (trainut70@gmail.com)");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, ID_SETTINGS_CLEAR_DATA, L"Clear Data");
         AppendMenuW(menu, MF_STRING, ID_SETTINGS_CLEAR_HISTORY, L"Clear History");
 
@@ -1537,6 +1551,8 @@ private:
             userAccount_ = UserAccount{};
             passwords_.clear();
             MessageBoxW(hwnd_, L"Logged out from Password Manager.", L"WorldWide Browser Password Manager", MB_ICONINFORMATION | MB_OK);
+        } else if (command == ID_SETTINGS_TEST_EMAIL) {
+            SendTestEmail();
         }
     }
 
