@@ -332,34 +332,32 @@ public:
     }
 
     static bool SendAuthCodeEmail(const std::string& toEmail, const std::string& code) {
-        // Use Mailtrap API (sandbox email service) for testing
-        // This is a third-party service that provides an HTTP API
-        // For production, you would need to get your own API key
-        const char* apiUrl = "https://send.api.mailtrap.io/api/send";
-        const char* apiKey = "YOUR_API_KEY_HERE"; // User needs to provide this
+        // Use Onboard API for email sending
+        const char* apiUrl = "https://api.onboard.io/v1/send";
+        const char* apiKey = "1a2338658cb"; // Onboard API token
 
         std::string subject = "Your Authentication Code";
         std::string body = "Your WorldWide Browser Password Manager authentication code is: " + code + ". This code will expire in 5 minutes.";
 
-        // Create JSON payload
+        // Create JSON payload for Onboard API
         std::string jsonPayload = "{";
-        jsonPayload += "\"from\": {\"email\": \"worldwidebrowser@outlook.com\", \"name\": \"WorldWide Browser\"},";
-        jsonPayload += "\"to\": [{\"email\": \"" + toEmail + "\"}],";
+        jsonPayload += "\"token\": \"" + std::string(apiKey) + "\",";
+        jsonPayload += "\"to\": \"" + toEmail + "\",";
         jsonPayload += "\"subject\": \"" + subject + "\",";
-        jsonPayload += "\"text\": \"" + body + "\"";
+        jsonPayload += "\"body\": \"" + body + "\"";
         jsonPayload += "}";
 
         // Use WinINet to send HTTP POST request
         HINTERNET hInternet = InternetOpenA("WorldWideBrowser", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
         if (!hInternet) return false;
 
-        HINTERNET hConnect = InternetConnectA(hInternet, "send.api.mailtrap.io", 443, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+        HINTERNET hConnect = InternetConnectA(hInternet, "api.onboard.io", 443, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
         if (!hConnect) {
             InternetCloseHandle(hInternet);
             return false;
         }
 
-        HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", "/api/send", NULL, NULL, NULL, INTERNET_FLAG_SECURE, 0);
+        HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", "/v1/send", NULL, NULL, NULL, INTERNET_FLAG_SECURE, 0);
         if (!hRequest) {
             InternetCloseHandle(hConnect);
             InternetCloseHandle(hInternet);
@@ -368,7 +366,6 @@ public:
 
         // Add headers
         HttpAddRequestHeadersA(hRequest, "Content-Type: application/json\r\n", -1, HTTP_ADDREQ_FLAG_ADD);
-        HttpAddRequestHeadersA(hRequest, ("Authorization: Bearer " + std::string(apiKey) + "\r\n").c_str(), -1, HTTP_ADDREQ_FLAG_ADD);
 
         // Send request
         if (!HttpSendRequestA(hRequest, NULL, 0, (LPVOID)jsonPayload.c_str(), jsonPayload.length())) {
@@ -391,32 +388,6 @@ public:
         InternetCloseHandle(hRequest);
         InternetCloseHandle(hConnect);
         InternetCloseHandle(hInternet);
-
-        // Note: This requires a valid Mailtrap API key
-        // For now, fall back to mailto: if API key is not configured
-        if (strcmp(apiKey, "YOUR_API_KEY_HERE") == 0) {
-            // Fallback to mailto:
-            std::string encodedBody;
-            for (char c : body) {
-                if (c == ' ') encodedBody += "%20";
-                else if (c == '\r' || c == '\n') encodedBody += "%0D%0A";
-                else if (isalnum(c) || c == '.' || c == '-' || c == '_') encodedBody += c;
-                else {
-                    char buf[4];
-                    sprintf_s(buf, "%%%02X", (unsigned char)c);
-                    encodedBody += buf;
-                }
-            }
-
-            std::string mailtoUrl = "mailto:" + toEmail + "?subject=" + subject + "&body=" + encodedBody;
-
-            int size_needed = MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, NULL, 0);
-            std::wstring wMailtoUrl(size_needed, 0);
-            MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, &wMailtoUrl[0], size_needed);
-
-            HINSTANCE result = ShellExecuteW(NULL, L"open", wMailtoUrl.c_str(), NULL, NULL, SW_SHOW);
-            return reinterpret_cast<intptr_t>(result) > 32;
-        }
 
         return bytesRead > 0;
     }
