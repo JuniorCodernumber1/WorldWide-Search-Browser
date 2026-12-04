@@ -320,69 +320,155 @@ public:
         return result;
     }
 
-    static std::string EncryptPasswordMixed(const std::string& password) {
-        // Multi-language encryption: Chinese → Japanese → Russian → Binary
+    static std::string EncryptAES(const std::string& plaintext, const std::string& key) {
+        HCRYPTPROV hProv = 0;
+        HCRYPTKEY hKey = 0;
+
+        // Use key as hash to derive AES key
+        BYTE keyHash[32];
+        DWORD hashLen = 32;
+        HCRYPTHASH hHash = 0;
+
+        if (!CryptAcquireContextA(&hProv, nullptr, "Microsoft Enhanced RSA and AES Cryptographic Provider", PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+            return "";
+        }
+
+        if (!CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        if (!CryptHashData(hHash, reinterpret_cast<const BYTE*>(key.c_str()), key.size(), 0)) {
+            CryptDestroyHash(hHash);
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        if (!CryptGetHashParam(hHash, HP_HASHVAL, keyHash, &hashLen, 0)) {
+            CryptDestroyHash(hHash);
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        CryptDestroyHash(hHash);
+
+        // Create AES key from hash
+        struct {
+            BLOBHEADER hdr;
+            DWORD dwKeyLength;
+            BYTE KeyMaterial[32];
+        } keyBlob = {0};
+
+        keyBlob.hdr.bType = PLAINTEXTKEYBLOB;
+        keyBlob.hdr.bVersion = CUR_BLOB_VERSION;
+        keyBlob.hdr.reserved = 0;
+        keyBlob.hdr.aiKeyAlg = CALG_AES_256;
+        keyBlob.dwKeyLength = 32;
+        memcpy(keyBlob.KeyMaterial, keyHash, 32);
+
+        if (!CryptImportKey(hProv, (BYTE*)&keyBlob, sizeof(keyBlob), 0, 0, &hKey)) {
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        // Encrypt
+        DWORD dataLen = plaintext.size();
+        DWORD bufLen = dataLen + 16; // Add padding space
+        std::vector<BYTE> encrypted(bufLen);
+        memcpy(encrypted.data(), plaintext.c_str(), dataLen);
+
+        if (!CryptEncrypt(hKey, 0, TRUE, 0, encrypted.data(), &bufLen, 0)) {
+            CryptDestroyKey(hKey);
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        CryptDestroyKey(hKey);
+        CryptReleaseContext(hProv, 0);
+
+        // Convert to hex string
         std::string result;
-        
-        // Phase 1: Convert to Chinese characters (using high Unicode range)
-        std::string chinese;
-        for (char c : password) {
-            chinese += (wchar_t)(0x4E00 + (unsigned char)c); // Basic Chinese block
+        for (DWORD i = 0; i < bufLen; i++) {
+            char buf[3];
+            sprintf_s(buf, "%02x", encrypted[i]);
+            result += buf;
         }
-        
-        // Phase 2: Convert Chinese to Japanese (Hiragana range)
-        std::string japanese;
-        for (size_t i = 0; i < chinese.length(); i++) {
-            japanese += (wchar_t)(0x3040 + (unsigned char)chinese[i]); // Hiragana
-        }
-        
-        // Phase 3: Convert Japanese to Russian (Cyrillic range)
-        std::string russian;
-        for (size_t i = 0; i < japanese.length(); i++) {
-            russian += (wchar_t)(0x0410 + (unsigned char)japanese[i] % 64); // Cyrillic
-        }
-        
-        // Phase 4: Convert to binary representation
-        for (wchar_t c : russian) {
-            unsigned char bytes[2];
-            bytes[0] = (c >> 8) & 0xFF;
-            bytes[1] = c & 0xFF;
-            result += bytes[0];
-            result += bytes[1];
-        }
-        
         return result;
     }
 
-    static std::string DecryptPasswordMixed(const std::string& encrypted) {
-        // Reverse the multi-language encryption
-        std::string result;
-        
-        // Phase 1: Binary to Russian
-        std::wstring russian;
-        for (size_t i = 0; i + 1 < encrypted.length(); i += 2) {
-            wchar_t c = ((unsigned char)encrypted[i] << 8) | (unsigned char)encrypted[i + 1];
-            russian += c;
+    static std::string DecryptAES(const std::string& ciphertext, const std::string& key) {
+        HCRYPTPROV hProv = 0;
+        HCRYPTKEY hKey = 0;
+
+        // Derive key from password
+        BYTE keyHash[32];
+        DWORD hashLen = 32;
+        HCRYPTHASH hHash = 0;
+
+        if (!CryptAcquireContextA(&hProv, nullptr, "Microsoft Enhanced RSA and AES Cryptographic Provider", PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+            return "";
         }
-        
-        // Phase 2: Russian to Japanese
-        std::string japanese;
-        for (wchar_t c : russian) {
-            japanese += (char)((c - 0x0410) % 256);
+
+        if (!CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+            CryptReleaseContext(hProv, 0);
+            return "";
         }
-        
-        // Phase 3: Japanese to Chinese
-        std::string chinese;
-        for (size_t i = 0; i < japanese.length(); i++) {
-            chinese += (char)((wchar_t)(0x3040 + (unsigned char)japanese[i]));
+
+        if (!CryptHashData(hHash, reinterpret_cast<const BYTE*>(key.c_str()), key.size(), 0)) {
+            CryptDestroyHash(hHash);
+            CryptReleaseContext(hProv, 0);
+            return "";
         }
-        
-        // Phase 4: Chinese to original
-        for (size_t i = 0; i < chinese.length(); i++) {
-            result += (char)((wchar_t)(0x4E00 + (unsigned char)chinese[i]) - 0x4E00);
+
+        if (!CryptGetHashParam(hHash, HP_HASHVAL, keyHash, &hashLen, 0)) {
+            CryptDestroyHash(hHash);
+            CryptReleaseContext(hProv, 0);
+            return "";
         }
-        
-        return result;
+
+        CryptDestroyHash(hHash);
+
+        // Create AES key
+        struct {
+            BLOBHEADER hdr;
+            DWORD dwKeyLength;
+            BYTE KeyMaterial[32];
+        } keyBlob = {0};
+
+        keyBlob.hdr.bType = PLAINTEXTKEYBLOB;
+        keyBlob.hdr.bVersion = CUR_BLOB_VERSION;
+        keyBlob.hdr.reserved = 0;
+        keyBlob.hdr.aiKeyAlg = CALG_AES_256;
+        keyBlob.dwKeyLength = 32;
+        memcpy(keyBlob.KeyMaterial, keyHash, 32);
+
+        if (!CryptImportKey(hProv, (BYTE*)&keyBlob, sizeof(keyBlob), 0, 0, &hKey)) {
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        // Convert hex to bytes
+        std::vector<BYTE> encrypted;
+        for (size_t i = 0; i + 1 < ciphertext.length(); i += 2) {
+            char buf[3] = {ciphertext[i], ciphertext[i + 1], 0};
+            encrypted.push_back(strtol(buf, nullptr, 16));
+        }
+
+        DWORD dataLen = encrypted.size();
+        std::vector<BYTE> decrypted(dataLen);
+        memcpy(decrypted.data(), encrypted.data(), dataLen);
+
+        BOOL final = TRUE;
+        if (!CryptDecrypt(hKey, 0, final, 0, decrypted.data(), &dataLen)) {
+            CryptDestroyKey(hKey);
+            CryptReleaseContext(hProv, 0);
+            return "";
+        }
+
+        CryptDestroyKey(hKey);
+        CryptReleaseContext(hProv, 0);
+
+        return std::string(decrypted.begin(), decrypted.begin() + dataLen);
     }
 
     static std::string GenerateAuthCode() {
@@ -1363,15 +1449,15 @@ private:
         std::ifstream file{std::filesystem::path(path), std::ios::binary};
         if (!file) return;
 
-        // Encrypted format using mixed language decryption
+        // Encrypted format using AES decryption
         std::string line;
         if (std::getline(file, line)) {
             // Email (not encrypted)
             userAccount_.email = line;
         }
         if (std::getline(file, line)) {
-            // Master password hash (encrypted)
-            userAccount_.masterPasswordHash = PasswordManager::DecryptPasswordMixed(line);
+            // Master password hash (encrypted with salt as key)
+            userAccount_.masterPasswordHash = PasswordManager::DecryptAES(line, userAccount_.salt);
         }
         if (std::getline(file, line)) {
             // Salt (not encrypted)
@@ -1385,13 +1471,13 @@ private:
             for (size_t i = 0; i < count; i++) {
                 PasswordEntry entry;
                 if (std::getline(file, line)) {
-                    entry.url = PasswordManager::DecryptPasswordMixed(line);
+                    entry.url = PasswordManager::DecryptAES(line, userAccount_.salt);
                 }
                 if (std::getline(file, line)) {
-                    entry.username = PasswordManager::DecryptPasswordMixed(line);
+                    entry.username = PasswordManager::DecryptAES(line, userAccount_.salt);
                 }
                 if (std::getline(file, line)) {
-                    entry.encryptedPassword = PasswordManager::DecryptPasswordMixed(line);
+                    entry.encryptedPassword = PasswordManager::DecryptAES(line, userAccount_.salt);
                 }
                 if (std::getline(file, line)) {
                     entry.timestamp = std::stoll(line);
@@ -1413,8 +1499,8 @@ private:
         std::ofstream file{std::filesystem::path(path), std::ios::binary | std::ios::trunc};
         if (!file) return;
 
-        // Encrypted format using mixed language encryption
-        std::string encryptedMasterPassword = PasswordManager::EncryptPasswordMixed(userAccount_.masterPasswordHash);
+        // Encrypted format using AES encryption
+        std::string encryptedMasterPassword = PasswordManager::EncryptAES(userAccount_.masterPasswordHash, userAccount_.salt);
         
         file << userAccount_.email << "\n";
         file << encryptedMasterPassword << "\n";
@@ -1423,9 +1509,9 @@ private:
         // Encrypt each password entry
         file << passwords_.size() << "\n";
         for (const auto& entry : passwords_) {
-            std::string encryptedUrl = PasswordManager::EncryptPasswordMixed(entry.url);
-            std::string encryptedUsername = PasswordManager::EncryptPasswordMixed(entry.username);
-            std::string encryptedPassword = PasswordManager::EncryptPasswordMixed(entry.encryptedPassword);
+            std::string encryptedUrl = PasswordManager::EncryptAES(entry.url, userAccount_.salt);
+            std::string encryptedUsername = PasswordManager::EncryptAES(entry.username, userAccount_.salt);
+            std::string encryptedPassword = PasswordManager::EncryptAES(entry.encryptedPassword, userAccount_.salt);
             
             file << encryptedUrl << "\n";
             file << encryptedUsername << "\n";
