@@ -7,7 +7,6 @@
 #include <shellapi.h>
 #include <wininet.h>
 #include <wincrypt.h>
-#include <mapi.h>
 #include <string>
 #include <vector>
 #include <memory>
@@ -22,8 +21,6 @@
 #include <sstream>
 
 #include "WebView2.h"
-
-#pragma comment(lib, "mapi32.lib")
 
 namespace {
 
@@ -110,7 +107,6 @@ constexpr int ID_SETTINGS_PASSWORD_REGISTER = 3005;
 constexpr int ID_SETTINGS_PASSWORD_LOGIN = 3006;
 constexpr int ID_SETTINGS_PASSWORD_VIEW = 3007;
 constexpr int ID_SETTINGS_PASSWORD_LOGOUT = 3008;
-constexpr int ID_SETTINGS_TEST_EMAIL = 3009;
 constexpr int kTimezoneMenuBase = 4000;
 
 enum class SearchEngine {
@@ -254,14 +250,12 @@ struct PasswordEntry {
 };
 
 struct UserAccount {
-    std::string email;
     std::string masterPasswordHash;
     std::string salt;
 };
 
 struct AuthCode {
     std::string code;
-    std::string email;
     int64_t expiryTime;
 };
 
@@ -471,65 +465,7 @@ public:
         return std::string(decrypted.begin(), decrypted.begin() + dataLen);
     }
 
-    static std::string GenerateAuthCode() {
-        std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<> dis(0, 9);
-        std::string code(6, '\0');
-        for (char& c : code) {
-            c = '0' + dis(gen);
-        }
-        return code;
-    }
 
-    static bool SendAuthCodeEmail(const std::string& toEmail, const std::string& code) {
-        // Use PowerShell to send email via SendGrid API (has built-in TLS support)
-        std::string subject = "Your Authentication Code";
-        std::string body = "Your WorldWide Browser Password Manager authentication code is: " + code + ". This code will expire in 5 minutes.";
-
-        // Create PowerShell command to send email via SendGrid
-        std::string psCommand = "powershell -ExecutionPolicy Bypass -Command \"";
-        psCommand += "$headers = @{'Authorization' = 'Bearer SG.PASSWORD_MANAGER'; 'Content-Type' = 'application/json'}; ";
-        psCommand += "$body = '{\"personalizations\": [{\"to\": [{\"email\": \"" + toEmail + "\"}], \"subject\": \"" + subject + "\"}], \"from\": {\"email\": \"worldwidebrowser@outlook.com\"}, \"content\": [{\"type\": \"text/plain\", \"value\": \"" + body + "\"}]}'; ";
-        psCommand += "Invoke-RestMethod -Uri 'https://api.sendgrid.com/v3/mail/send' -Method Post -Headers $headers -Body $body\"";
-
-        // Execute PowerShell command
-        STARTUPINFOA si = {0};
-        PROCESS_INFORMATION pi = {0};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESHOWWINDOW;
-        si.wShowWindow = SW_HIDE;
-
-        BOOL result = CreateProcessA(NULL, (LPSTR)psCommand.c_str(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
-        if (result) {
-            WaitForSingleObject(pi.hProcess, 30000); // Wait up to 30 seconds
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-            return true;
-        }
-
-        // Fallback to mailto: if PowerShell fails
-        std::string encodedBody;
-        for (char c : body) {
-            if (c == ' ') encodedBody += "%20";
-            else if (c == '\r' || c == '\n') encodedBody += "%0D%0A";
-            else if (isalnum(c) || c == '.' || c == '-' || c == '_') encodedBody += c;
-            else {
-                char buf[4];
-                sprintf_s(buf, "%%%02X", (unsigned char)c);
-                encodedBody += buf;
-            }
-        }
-
-        std::string mailtoUrl = "mailto:" + toEmail + "?subject=" + subject + "&body=" + encodedBody;
-
-        int size_needed = MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, NULL, 0);
-        std::wstring wMailtoUrl(size_needed, 0);
-        MultiByteToWideChar(CP_UTF8, 0, mailtoUrl.c_str(), -1, &wMailtoUrl[0], size_needed);
-
-        HINSTANCE hResult = ShellExecuteW(NULL, L"open", wMailtoUrl.c_str(), NULL, NULL, SW_SHOW);
-        return reinterpret_cast<intptr_t>(hResult) > 32;
-    }
 };
 
 struct Tab {
@@ -864,7 +800,6 @@ private:
     std::vector<PasswordEntry> passwords_;
     bool passwordManagerLoggedIn_ = false;
     std::string pendingAuthCode_;
-    std::string pendingAuthEmail_;
     int64_t authCodeExpiry_;
 
     std::vector<std::unique_ptr<Tab>> tabs_;
@@ -1452,10 +1387,6 @@ private:
         // Encrypted format using AES decryption
         std::string line;
         if (std::getline(file, line)) {
-            // Email (not encrypted)
-            userAccount_.email = line;
-        }
-        if (std::getline(file, line)) {
             // Master password hash (encrypted with salt as key)
             userAccount_.masterPasswordHash = PasswordManager::DecryptAES(line, userAccount_.salt);
         }
@@ -1502,7 +1433,6 @@ private:
         // Encrypted format using AES encryption
         std::string encryptedMasterPassword = PasswordManager::EncryptAES(userAccount_.masterPasswordHash, userAccount_.salt);
         
-        file << userAccount_.email << "\n";
         file << encryptedMasterPassword << "\n";
         file << userAccount_.salt << "\n";
         
@@ -1521,32 +1451,19 @@ private:
     }
 
     void ShowRegistrationDialog() {
-        char email[256] = "";
         char password[256] = "";
 
         // Simple dialog for now - in production use proper dialog
-        if (MessageBoxW(hwnd_, L"Registration not yet implemented.\n\nPlease manually create an account at:\nworldwidebrowser@outlook.com", L"WorldWide Browser Password Manager", MB_OK) == IDOK) {
+        if (MessageBoxW(hwnd_, L"Registration requires a master password.\n\nPlease use the password manager to set up your account.", L"WorldWide Browser Password Manager", MB_OK) == IDOK) {
             // Placeholder
         }
     }
 
-    void SendTestEmail() {
-        std::string code = PasswordManager::GenerateAuthCode();
-        bool success = PasswordManager::SendAuthCodeEmail("trainut70@gmail.com", code);
-        if (success) {
-            std::string msg = "Test email sent to trainut70@gmail.com\n\nCode: " + code + "\n\nNote: Email may not be delivered due to TLS requirement.";
-            MessageBoxA(hwnd_, msg.c_str(), "Test Email", MB_OK);
-        } else {
-            MessageBoxW(hwnd_, L"Failed to send test email.", L"Error", MB_ICONERROR | MB_OK);
-        }
-    }
-
     void ShowLoginDialog() {
-        char email[256] = "";
         char password[256] = "";
 
         // Simple dialog for now
-        if (MessageBoxW(hwnd_, L"Login not yet implemented.\n\nPlease check your email for authentication code.", L"WorldWide Browser Password Manager", MB_OK) == IDOK) {
+        if (MessageBoxW(hwnd_, L"Login requires your master password.\n\nPlease enter your master password to access saved passwords.", L"WorldWide Browser Password Manager", MB_OK) == IDOK) {
             // Placeholder
         }
     }
@@ -1602,8 +1519,6 @@ private:
         }
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, ID_SETTINGS_TEST_EMAIL, L"Test Email (trainut70@gmail.com)");
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, ID_SETTINGS_CLEAR_DATA, L"Clear Data");
         AppendMenuW(menu, MF_STRING, ID_SETTINGS_CLEAR_HISTORY, L"Clear History");
 
@@ -1638,8 +1553,6 @@ private:
             userAccount_ = UserAccount{};
             passwords_.clear();
             MessageBoxW(hwnd_, L"Logged out from Password Manager.", L"WorldWide Browser Password Manager", MB_ICONINFORMATION | MB_OK);
-        } else if (command == ID_SETTINGS_TEST_EMAIL) {
-            SendTestEmail();
         }
     }
 
