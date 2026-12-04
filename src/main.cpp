@@ -320,6 +320,71 @@ public:
         return result;
     }
 
+    static std::string EncryptPasswordMixed(const std::string& password) {
+        // Multi-language encryption: Chinese → Japanese → Russian → Binary
+        std::string result;
+        
+        // Phase 1: Convert to Chinese characters (using high Unicode range)
+        std::string chinese;
+        for (char c : password) {
+            chinese += (wchar_t)(0x4E00 + (unsigned char)c); // Basic Chinese block
+        }
+        
+        // Phase 2: Convert Chinese to Japanese (Hiragana range)
+        std::string japanese;
+        for (size_t i = 0; i < chinese.length(); i++) {
+            japanese += (wchar_t)(0x3040 + (unsigned char)chinese[i]); // Hiragana
+        }
+        
+        // Phase 3: Convert Japanese to Russian (Cyrillic range)
+        std::string russian;
+        for (size_t i = 0; i < japanese.length(); i++) {
+            russian += (wchar_t)(0x0410 + (unsigned char)japanese[i] % 64); // Cyrillic
+        }
+        
+        // Phase 4: Convert to binary representation
+        for (wchar_t c : russian) {
+            unsigned char bytes[2];
+            bytes[0] = (c >> 8) & 0xFF;
+            bytes[1] = c & 0xFF;
+            result += bytes[0];
+            result += bytes[1];
+        }
+        
+        return result;
+    }
+
+    static std::string DecryptPasswordMixed(const std::string& encrypted) {
+        // Reverse the multi-language encryption
+        std::string result;
+        
+        // Phase 1: Binary to Russian
+        std::wstring russian;
+        for (size_t i = 0; i + 1 < encrypted.length(); i += 2) {
+            wchar_t c = ((unsigned char)encrypted[i] << 8) | (unsigned char)encrypted[i + 1];
+            russian += c;
+        }
+        
+        // Phase 2: Russian to Japanese
+        std::string japanese;
+        for (wchar_t c : russian) {
+            japanese += (char)((c - 0x0410) % 256);
+        }
+        
+        // Phase 3: Japanese to Chinese
+        std::string chinese;
+        for (size_t i = 0; i < japanese.length(); i++) {
+            chinese += (char)((wchar_t)(0x3040 + (unsigned char)japanese[i]));
+        }
+        
+        // Phase 4: Chinese to original
+        for (size_t i = 0; i < chinese.length(); i++) {
+            result += (char)((wchar_t)(0x4E00 + (unsigned char)chinese[i]) - 0x4E00);
+        }
+        
+        return result;
+    }
+
     static std::string GenerateAuthCode() {
         std::random_device rd;
         std::mt19937 gen(rd());
@@ -1298,20 +1363,41 @@ private:
         std::ifstream file{std::filesystem::path(path), std::ios::binary};
         if (!file) return;
 
-        // Simple binary format for now
-        // In production, would use proper encryption
+        // Encrypted format using mixed language decryption
         std::string line;
         if (std::getline(file, line)) {
-            // Email
+            // Email (not encrypted)
             userAccount_.email = line;
         }
         if (std::getline(file, line)) {
-            // Master password hash
-            userAccount_.masterPasswordHash = line;
+            // Master password hash (encrypted)
+            userAccount_.masterPasswordHash = PasswordManager::DecryptPasswordMixed(line);
         }
         if (std::getline(file, line)) {
-            // Salt
+            // Salt (not encrypted)
             userAccount_.salt = line;
+        }
+        
+        // Load password entries
+        if (std::getline(file, line)) {
+            size_t count = std::stoul(line);
+            passwords_.clear();
+            for (size_t i = 0; i < count; i++) {
+                PasswordEntry entry;
+                if (std::getline(file, line)) {
+                    entry.url = PasswordManager::DecryptPasswordMixed(line);
+                }
+                if (std::getline(file, line)) {
+                    entry.username = PasswordManager::DecryptPasswordMixed(line);
+                }
+                if (std::getline(file, line)) {
+                    entry.encryptedPassword = PasswordManager::DecryptPasswordMixed(line);
+                }
+                if (std::getline(file, line)) {
+                    entry.timestamp = std::stoll(line);
+                }
+                passwords_.push_back(entry);
+            }
         }
     }
 
@@ -1327,10 +1413,25 @@ private:
         std::ofstream file{std::filesystem::path(path), std::ios::binary | std::ios::trunc};
         if (!file) return;
 
-        // Simple binary format for now
+        // Encrypted format using mixed language encryption
+        std::string encryptedMasterPassword = PasswordManager::EncryptPasswordMixed(userAccount_.masterPasswordHash);
+        
         file << userAccount_.email << "\n";
-        file << userAccount_.masterPasswordHash << "\n";
+        file << encryptedMasterPassword << "\n";
         file << userAccount_.salt << "\n";
+        
+        // Encrypt each password entry
+        file << passwords_.size() << "\n";
+        for (const auto& entry : passwords_) {
+            std::string encryptedUrl = PasswordManager::EncryptPasswordMixed(entry.url);
+            std::string encryptedUsername = PasswordManager::EncryptPasswordMixed(entry.username);
+            std::string encryptedPassword = PasswordManager::EncryptPasswordMixed(entry.encryptedPassword);
+            
+            file << encryptedUrl << "\n";
+            file << encryptedUsername << "\n";
+            file << encryptedPassword << "\n";
+            file << entry.timestamp << "\n";
+        }
     }
 
     void ShowRegistrationDialog() {
